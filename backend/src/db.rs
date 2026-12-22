@@ -10,4 +10,3 @@ pub async fn connect_db() -> Database {
 
     client.database("DocumentSearchDB")
 }
-
