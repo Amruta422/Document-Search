@@ -77,7 +77,7 @@ async fn search_documents(
     Ok(Json(documents))
 }
 
-// POST: Upload documents to MongoDB
+// POST: Existing document upload API
 async fn upload_documents(
     State(state): State<AppState>,
     mut multipart: Multipart,
@@ -118,7 +118,6 @@ async fn upload_documents(
             continue;
         }
 
-        // Save actual file content in GridFS
         let mut upload_stream =
             bucket.open_upload_stream(&filename).await
                 .map_err(|e| (
@@ -144,7 +143,6 @@ async fn upload_documents(
                 e.to_string()
             ))?;
 
-        // Save document information in documents collection
         collection
             .insert_one(doc! {
                 "filename": &filename,
@@ -175,6 +173,160 @@ async fn upload_documents(
     })))
 }
 
+// NEW POST: Import document with form information
+async fn import_document(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+
+    let bucket = state.database.gridfs_bucket(None);
+
+    let collection =
+        state.database.collection::<Document>("documents");
+
+    let mut document_name = String::new();
+    let mut description = String::new();
+    let mut document_type = String::new();
+
+    let mut uploaded_file = None;
+
+    // Read all form fields
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
+    {
+        let field_name = field.name().unwrap_or("").to_string();
+
+        match field_name.as_str() {
+
+            "document_name" => {
+                document_name = field
+                    .text()
+                    .await
+                    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+            }
+
+            "description" => {
+                description = field
+                    .text()
+                    .await
+                    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+            }
+
+            "document_type" => {
+                document_type = field
+                    .text()
+                    .await
+                    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+            }
+
+            "file" => {
+                let filename = field
+                    .file_name()
+                    .unwrap_or("unnamed_file")
+                    .to_string();
+
+                let content_type = field
+                    .content_type()
+                    .unwrap_or("application/octet-stream")
+                    .to_string();
+
+                let file_bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+
+                uploaded_file = Some((
+                    filename,
+                    content_type,
+                    file_bytes
+                ));
+            }
+
+            _ => {}
+        }
+    }
+
+    // Validate form information
+    if document_name.trim().is_empty()
+        || description.trim().is_empty()
+        || document_type.trim().is_empty()
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Please fill in all document information".to_string(),
+        ));
+    }
+
+    let (filename, content_type, file_bytes) =
+        uploaded_file.ok_or((
+            StatusCode::BAD_REQUEST,
+            "Please select a file".to_string(),
+        ))?;
+
+    if file_bytes.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Selected file is empty".to_string(),
+        ));
+    }
+
+    // Upload actual file to MongoDB GridFS
+    let mut upload_stream =
+        bucket.open_upload_stream(&filename).await
+            .map_err(|e| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                e.to_string()
+            ))?;
+
+    upload_stream
+        .write_all(&file_bytes)
+        .await
+        .map_err(|e| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            e.to_string()
+        ))?;
+
+    let file_id = upload_stream.id().clone();
+
+    upload_stream
+        .close()
+        .await
+        .map_err(|e| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            e.to_string()
+        ))?;
+
+    // Save document information in MongoDB
+    let result = collection
+        .insert_one(doc! {
+            "document_name": &document_name,
+            "description": &description,
+            "document_type": &document_type,
+            "filename": &filename,
+            "content_type": &content_type,
+            "file_id": file_id,
+        })
+        .await
+        .map_err(|e| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            e.to_string()
+        ))?;
+
+    // MongoDB automatically generates this ID
+    let document_id = result.inserted_id.to_string();
+
+    println!("New document imported: {}", document_name);
+    println!("Document ID: {}", document_id);
+
+    Ok(Json(json!({
+        "message": "Document imported successfully",
+        "document_id": document_id,
+        "document_name": document_name
+    })))
+}
+
 #[tokio::main]
 async fn main() {
 
@@ -186,6 +338,7 @@ async fn main() {
         .route("/api/documents", get(get_documents))
         .route("/api/documents/search", get(search_documents))
         .route("/api/documents/upload", post(upload_documents))
+        .route("/api/documents/import", post(import_document))
         .with_state(state)
         .layer(CorsLayer::permissive());
 
