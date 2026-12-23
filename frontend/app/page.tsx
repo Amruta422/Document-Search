@@ -5,10 +5,22 @@ import { useEffect, useState } from "react";
 
 interface Document {
   _id: unknown;
+  document_name?: string;
   filename: string;
   content_type: string;
   file_id: unknown;
 }
+
+const getDocumentName = (document: Document) => {
+  if (document.document_name) {
+    return document.document_name;
+  }
+
+  return document.filename
+    .replace(/\.[^/.]+$/, "")
+    .replace(/[_-]+/g, " ")
+    .trim();
+};
 
 export default function Home() {
   const [documents, setDocuments] = useState<Document[]>([]);
@@ -253,7 +265,7 @@ const getDisplayName = (filename: string) => {
                   >
 
                     <h3 className="break-words text-sm font-semibold text-gray-800">
-                      {getDisplayName(document.filename)}
+                      {getDocumentName(document)}
                     </h3>
 
                   </div>
